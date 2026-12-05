@@ -36,9 +36,15 @@ upstream bot_api {
 server {
     listen 80;
     server_name market-bot.example.com;
-    
-    # Redirect HTTP to HTTPS
-    return 301 https://$server_name$request_uri;
+
+    # Certbot challenge. This location is served before the redirect.
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://$server_name$request_uri;
+    }
 }
 
 server {
@@ -49,10 +55,18 @@ server {
     ssl_certificate /etc/letsencrypt/live/market-bot.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/market-bot.example.com/privkey.pem;
     
-    # Modern SSL configuration
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_ciphers HIGH:!aNULL:!MD5;
-    ssl_prefer_server_ciphers on;
+    # NSA CSA PP-26-4956. This server is TLS 1.3 only. One ssl_protocols line.
+    # Groups is unset in this file. Do not pin secp384r1: that replaces
+    # OpenSSL 3.5 defaults, and OpenSSL 3.0 rejects both "?" and the name
+    # X25519MLKEM768, so nginx -t of this sample still passes on 3.0.
+    # The install step writes "Groups X25519MLKEM768" only when
+    # `openssl list -tls1_3 -tls-groups` shows that group. No classical
+    # group is added on that line. If the probe misses, the install exits
+    # and does not load this port 443 server.
+    # ssl_conf_command needs nginx 1.19.4+. RSA is not post-quantum.
+    ssl_protocols TLSv1.3;
+    ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;
+    # TLS_GROUPS_LINE
     
     # Security headers
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -114,21 +128,47 @@ server {
 }
 NGINX_EOF
 
+cat > /tmp/nginx-market-pie5-bot-http.conf << 'NGINX_EOF'
+# ACME bootstrap only. Install this file and pass nginx -t before
+# fullchain.pem exists. It serves /.well-known/acme-challenge/ and nothing
+# else. Do not proxy the dashboard or API on port 80. After the certificate
+# exists, install nginx-market-pie5-bot.conf, which serves the challenge and
+# redirects every other port 80 request to HTTPS.
+server {
+    listen 80;
+    server_name market-bot.example.com;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 404;
+    }
+}
+NGINX_EOF
+
 echo "✓ Config created at /tmp/nginx-market-pie5-bot.conf"
+echo "✓ HTTP-only config created at /tmp/nginx-market-pie5-bot-http.conf"
 echo ""
 echo "📋 Next steps:"
 echo ""
-echo "1. Copy config to webserver:"
-echo "   scp /tmp/nginx-market-pie5-bot.conf operator@$WEBSERVER_IP:/tmp/"
+echo "1. Copy configs to the webserver:"
+echo "   scp /tmp/nginx-market-pie5-bot-http.conf /tmp/nginx-market-pie5-bot.conf operator@$WEBSERVER_IP:/tmp/"
 echo ""
-echo "2. On webserver, install config:"
-echo "   sudo cp /tmp/nginx-market-pie5-bot.conf $NGINX_CONFIG"
+echo "2. On the webserver, serve the HTTP challenge and pass nginx -t before any 443 server:"
+echo "   sudo mkdir -p /var/www/certbot"
+echo "   sudo cp /tmp/nginx-market-pie5-bot-http.conf $NGINX_CONFIG"
 echo "   sudo ln -sf $NGINX_CONFIG $NGINX_ENABLED"
-echo "   sudo nginx -t"
-echo "   sudo systemctl reload nginx"
+echo "   sudo nginx -t && sudo systemctl reload nginx"
+echo "   sudo certbot certonly --webroot -w /var/www/certbot -d market-bot.example.com"
 echo ""
-echo "3. Set up SSL (on webserver):"
-echo "   sudo certbot certonly --nginx -d market-bot.example.com"
+echo "3. Install the TLS server only after fullchain.pem exists and only if this OpenSSL has X25519MLKEM768."
+echo "   If the probe fails, stop. Do not copy the port 443 server."
+echo "   if ! openssl list -tls1_3 -tls-groups 2>/dev/null | grep -q X25519MLKEM768; then echo 'OpenSSL 3.5 or newer is required for the hybrid key exchange (X25519MLKEM768). The port 443 server was not installed.'; exit 1; fi"
+echo "   sudo cp /tmp/nginx-market-pie5-bot.conf $NGINX_CONFIG"
+echo "   sudo sed -i 's|^[[:space:]]*# TLS_GROUPS_LINE$|    ssl_conf_command Groups X25519MLKEM768;|' $NGINX_CONFIG"
+echo "   sudo nginx -t && sudo systemctl reload nginx"
 echo ""
 echo "4. Test:"
 echo "   curl -I https://market-bot.example.com/"

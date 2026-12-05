@@ -6,8 +6,8 @@ The Schwab authentication system now includes **token encryption** and **integri
 
 ## Security Enhancements
 
-### 1. Token Encryption (Fernet)
-Your `token.json` file is encrypted using **Fernet symmetric encryption** (part of the `cryptography` library). This ensures that even if someone gains access to your file system, they cannot read your OAuth tokens without the encryption key.
+### 1. Token Encryption (AES-256-GCM)
+Your `token.json` file is encrypted with **AES-256-GCM**. The key file is still a Fernet-shaped key; an AES-256 key is derived from it. Files written by the old Fernet (AES-128-CBC) path still decrypt. Do not encrypt new long-term secrets with Fernet or AES-128. RSA is not post-quantum.
 
 ### 2. HMAC Integrity Checking
 Each encrypted token includes an **HMAC-SHA256** digest that verifies the file hasn't been corrupted or tampered with. The HMAC is computed on the encrypted data and verified **before decryption** for early detection of tampering. If the HMAC check fails, you'll be notified and required to re-authenticate.
@@ -318,7 +318,7 @@ A: While possible, it's better to use unique keys per bot for security isolation
 A: No, the performance impact is negligible (< 1ms per token operation).
 
 **Q: What encryption algorithm is used?**
-A: Fernet (AES-128 in CBC mode with HMAC-SHA256 for integrity).
+A: New files use AES-256-GCM. Older files are Fernet (AES-128-CBC) and still decrypt.
 
 **Q: Can I inspect an encrypted token?**
 A: Only if you have the encryption key. Use the decryption methods in `schwab_auth.py`.

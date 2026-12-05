@@ -69,7 +69,7 @@ When implementing features or fixing issues:
 
 ### Secrets Management
 - **Environment variables** — Store secrets in `.env` files (never commit)
-- **Token encryption** — Use Fernet for `token.json` when `SCHWAB_TOKEN_ENCRYPTION_KEY` is set
+- **Token encryption** — New `token.json` files use AES-256-GCM when `SCHWAB_TOKEN_ENCRYPTION_KEY` is set. Existing Fernet ciphertext still decrypts.
 - **Log masking** — Never log API keys, tokens, or account IDs
 
 ### Subprocess / Running External Commands
@@ -135,7 +135,7 @@ When implementing features or fixing issues:
 - **Sandbox vs production** — Use correct endpoints; sandbox fails hard (no fallback to fake data)
 
 ### Token Storage
-- **Encryption** — Support Fernet encryption for `token.json`
+- **Encryption** — New `token.json` files use AES-256-GCM. Fernet files still decrypt.
 - **HMAC integrity** — Detect tampering; log verification failures
 
 ---

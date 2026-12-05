@@ -14,8 +14,24 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 echo "1️⃣  Installing Nginx reverse proxy config..."
-cp /tmp/nginx-market-pie5-bot.conf /etc/nginx/sites-available/market-pie5-bot
-echo "   ✓ Config installed"
+CERT="/etc/letsencrypt/live/market-bot.example.com/fullchain.pem"
+# The TLS file references fullchain.pem. Load the HTTP file until that cert exists
+# so nginx -t can pass and the HTTP challenge can be served.
+if [[ ! -f "$CERT" && -f /tmp/nginx-market-pie5-bot-http.conf ]]; then
+  cp /tmp/nginx-market-pie5-bot-http.conf /etc/nginx/sites-available/market-pie5-bot
+  echo "   ✓ HTTP config installed (certificate files are not on disk yet)"
+else
+  # Do not install the port 443 server, and do not continue, when the
+  # hybrid group is missing. OpenSSL 3.0 fails this probe.
+  if ! openssl list -tls1_3 -tls-groups 2>/dev/null | grep -q X25519MLKEM768; then
+    echo "OpenSSL 3.5 or newer is required for the hybrid key exchange (X25519MLKEM768)."
+    echo "The port 443 server was not installed."
+    exit 1
+  fi
+  cp /tmp/nginx-market-pie5-bot.conf /etc/nginx/sites-available/market-pie5-bot
+  sed -i 's|^[[:space:]]*# TLS_GROUPS_LINE$|    ssl_conf_command Groups X25519MLKEM768;|' /etc/nginx/sites-available/market-pie5-bot
+  echo "   ✓ TLS config installed"
+fi
 
 echo ""
 echo "2️⃣  Enabling the site..."
@@ -37,19 +53,25 @@ systemctl reload nginx
 echo "   ✓ Nginx reloaded"
 
 echo ""
-echo "5️⃣  Setting up SSL certificate..."
-echo ""
-echo "   Run this command to get an SSL cert from Let's Encrypt:"
-echo "   sudo certbot certonly --nginx -d market-bot.example.com"
-echo ""
+if [[ ! -f "$CERT" ]]; then
+  echo "5️⃣  Certificate files are not on disk yet."
+  echo "   Port 80 serves /.well-known/acme-challenge/ only."
+  echo "   The dashboard is not available on port 80."
+  echo "   sudo mkdir -p /var/www/certbot"
+  echo "   sudo certbot certonly --webroot -w /var/www/certbot -d market-bot.example.com"
+  echo "   Then rerun this script so the TLS server is installed."
+  echo "   Do not use certbot --nginx."
+  echo ""
+fi
 
 echo "=========================================="
-echo "✅ Nginx reverse proxy installed!"
+if [[ -f "$CERT" ]]; then
+  echo "✅ TLS reverse proxy installed."
+  echo "Dashboard: https://market-bot.example.com/"
+  echo "Test: curl -I https://market-bot.example.com/"
+else
+  echo "✅ ACME challenge server installed."
+  echo "The dashboard is not served until the TLS config is installed."
+fi
 echo "=========================================="
-echo ""
-echo "Your dashboard is now available at:"
-echo "  🌐 http://market-bot.example.com/ (will be HTTPS after SSL setup)"
-echo ""
-echo "Test it:"
-echo "  curl -I http://market-bot.example.com/"
 echo ""

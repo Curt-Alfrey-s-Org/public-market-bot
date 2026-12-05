@@ -64,12 +64,9 @@ class TestHMACIntegrity(unittest.TestCase):
         # Encrypt with HMAC
         encrypted = _encrypt_sensitive_value(original_value)
         self.assertIsNotNone(encrypted)
-        self.assertTrue(encrypted.startswith("enc:"))
-        
-        # Verify format includes HMAC (enc:hmac:data)
-        parts = encrypted[4:].split(':', 1)
-        self.assertEqual(len(parts), 2, "Encrypted value should have HMAC format")
-        print(f"✓ Encrypted with HMAC: {encrypted[:50]}...")
+        self.assertTrue(encrypted.startswith("enc2:"))
+        self.assertNotIn(":", encrypted[5:])
+        print("✓ Encrypted with AES-256-GCM")
         
         # Decrypt and verify
         decrypted = _decrypt_sensitive_value(encrypted)
@@ -97,19 +94,43 @@ class TestHMACIntegrity(unittest.TestCase):
         
         original_value = "secure_api_key"
         encrypted = _encrypt_sensitive_value(original_value)
-        
-        # Tamper with the encrypted data (change last character)
-        parts = encrypted.split(':')
-        self.assertEqual(len(parts), 3, "Should have enc:hmac:data format")
-        
-        # Change one character in the encrypted data
-        tampered_data = parts[2][:-1] + ('X' if parts[2][-1] != 'X' else 'Y')
-        tampered_encrypted = f"{parts[0]}:{parts[1]}:{tampered_data}"
-        
+        self.assertTrue(encrypted.startswith("enc2:"))
+
+        # Flip the last character of the AES-GCM blob. The tag must reject it.
+        blob = encrypted[5:]
+        flipped = blob[:-1] + ('X' if blob[-1] != 'X' else 'Y')
+        tampered_encrypted = "enc2:" + flipped
+
         # Decryption should fail and return empty string
+        self.log_handler.buffer.clear()
         decrypted = _decrypt_sensitive_value(tampered_encrypted)
         self.assertEqual(decrypted, "")
-        print("✓ HMAC successfully detected data tampering")
+        self.log_handler.flush()
+        integrity_logged = any(
+            record.levelno >= logging.WARNING
+            and "integrity check failed" in record.getMessage().lower()
+            for record in self.log_handler.buffer
+        )
+        self.assertTrue(integrity_logged, "GCM tag failure should log integrity")
+        print("✓ GCM tag failure logged as integrity")
+
+        self.log_handler.buffer.clear()
+        malformed = _decrypt_sensitive_value("enc2:%%%")
+        self.assertEqual(malformed, "")
+        self.log_handler.flush()
+        messages = [
+            record.getMessage().lower()
+            for record in self.log_handler.buffer
+            if record.levelno >= logging.WARNING
+        ]
+        self.assertTrue(messages, "malformed enc2 should log a warning")
+        self.assertFalse(
+            any("integrity check failed" in message for message in messages),
+            "malformed enc2 must not be reported as tampering",
+        )
+        for bad in ("enc2:aaaa", "enc2:not base64!!!"):
+            self.assertEqual(_decrypt_sensitive_value(bad), "")
+        print("✓ Malformed enc2 is not reported as tampering")
     
     def test_decryption_failure_logging(self):
         """Test that decryption failures log WARNING level messages"""

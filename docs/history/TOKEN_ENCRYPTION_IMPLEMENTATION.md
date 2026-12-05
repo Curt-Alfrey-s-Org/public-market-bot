@@ -24,7 +24,7 @@ import tempfile
 - Stores as instance variable: `self.encrypt_token`
 
 **Implemented `_save_encrypted_token()` method:**
-- Encrypts token data using Fernet (AES-128 in CBC mode)
+- Encrypts new token data with AES-256-GCM (legacy Fernet files still decrypt)
 - Generates HMAC-SHA256 digest for integrity verification
 - Saves encrypted token in format:
   ```json
@@ -96,9 +96,9 @@ Created comprehensive verification script that tests:
 ## Security Features
 
 ### 1. Encryption
-- **Algorithm**: Fernet (symmetric encryption)
-- **Cipher**: AES-128 in CBC mode
-- **Authentication**: Built-in with Fernet (HMAC-SHA256)
+- **Algorithm**: AES-256-GCM for new token files (`alg` is `AES-256-GCM`)
+- **Cipher**: AES-256-GCM. Fernet (AES-128-CBC) is decrypt-only for files written before this change
+- **Authentication**: GCM tag, plus HMAC-SHA256 checked before decrypt
 - **Encoding**: Base64 for storage
 
 ### 2. Integrity Verification
