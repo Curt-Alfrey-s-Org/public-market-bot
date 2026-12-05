@@ -49,7 +49,9 @@ echo "   ✓ Nginx reloaded"
 
 echo ""
 if [[ ! -f "$CERT" ]]; then
-  echo "5️⃣  Certificate files are not on disk yet. nginx is serving HTTP only."
+  echo "5️⃣  Certificate files are not on disk yet."
+  echo "   Port 80 serves /.well-known/acme-challenge/ only."
+  echo "   The dashboard is not available on port 80."
   echo "   sudo mkdir -p /var/www/certbot"
   echo "   sudo certbot certonly --webroot -w /var/www/certbot -d market-bot.example.com"
   echo "   Then rerun this script so the TLS server is installed."
@@ -58,12 +60,13 @@ if [[ ! -f "$CERT" ]]; then
 fi
 
 echo "=========================================="
-echo "✅ Nginx reverse proxy installed!"
+if [[ -f "$CERT" ]]; then
+  echo "✅ TLS reverse proxy installed."
+  echo "Dashboard: https://market-bot.example.com/"
+  echo "Test: curl -I https://market-bot.example.com/"
+else
+  echo "✅ ACME challenge server installed."
+  echo "The dashboard is not served until the TLS config is installed."
+fi
 echo "=========================================="
-echo ""
-echo "Your dashboard is now available at:"
-echo "  🌐 http://market-bot.example.com/ (will be HTTPS after SSL setup)"
-echo ""
-echo "Test it:"
-echo "  curl -I http://market-bot.example.com/"
 echo ""

@@ -134,9 +134,11 @@ server {
 NGINX_EOF
 
 cat > /tmp/nginx-market-pie5-bot-http.conf << 'NGINX_EOF'
-# HTTP only. Install this file, pass nginx -t, and obtain the certificate
-# before installing nginx-market-pie5-bot.conf (that file's port 443 server
-# requires fullchain.pem).
+# ACME bootstrap only. Install this file and pass nginx -t before
+# fullchain.pem exists. It serves /.well-known/acme-challenge/ and nothing
+# else. Do not proxy the dashboard or API on port 80. After the certificate
+# exists, install nginx-market-pie5-bot.conf, which serves the challenge and
+# redirects every other port 80 request to HTTPS.
 server {
     listen 80;
     server_name market-bot.example.com;
@@ -146,11 +148,7 @@ server {
     }
 
     location / {
-        proxy_pass http://192.0.2.21:8001;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        return 404;
     }
 }
 NGINX_EOF
