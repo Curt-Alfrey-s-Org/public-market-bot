@@ -225,19 +225,13 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/market-bot.example.com/privkey.pem;
 
     # Same TLS profile as deploy_website.sh (NSA CSA PP-26-4956).
-    # Do not leave nginx's default HIGH:!aNULL:!MD5 cipher list.
-    # Do not set Groups here. An explicit secp384r1 list replaces OpenSSL
-    # 3.5 defaults, which already offer X25519MLKEM768. On the webserver,
-    # before nginx -t, if `openssl list -tls1_3 -tls-groups` shows
-    # X25519MLKEM768, replace the TLS_GROUPS_LINE marker with
-    # `ssl_conf_command Groups X25519MLKEM768/secp384r1;`
-    # The slash is a higher preference tier, so a secp384r1 key share gets
-    # HelloRetryRequest. A colon does not prefer the earlier name.
-    # OpenSSL 3.0 leaves the marker as a comment. ssl_conf_command needs
-    # nginx 1.19.4+. One ssl_protocols line only. RSA is not post-quantum.
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_prefer_server_ciphers off;
-    ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384;
+    # TLS 1.3 only. One ssl_protocols line. Groups stays unset in this sample.
+    # Do not pin secp384r1. OpenSSL 3.0 rejects "?" and X25519MLKEM768, so
+    # nginx -t of this sample passes with the marker left as a comment.
+    # The install step writes `ssl_conf_command Groups X25519MLKEM768;`
+    # only when that group exists, and does not install this server otherwise.
+    # ssl_conf_command needs nginx 1.19.4+. RSA is not post-quantum.
+    ssl_protocols TLSv1.3;
     ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;
     # TLS_GROUPS_LINE
 

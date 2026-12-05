@@ -21,10 +21,15 @@ if [[ ! -f "$CERT" && -f /tmp/nginx-market-pie5-bot-http.conf ]]; then
   cp /tmp/nginx-market-pie5-bot-http.conf /etc/nginx/sites-available/market-pie5-bot
   echo "   ✓ HTTP config installed (certificate files are not on disk yet)"
 else
-  cp /tmp/nginx-market-pie5-bot.conf /etc/nginx/sites-available/market-pie5-bot
-  if openssl list -tls1_3 -tls-groups 2>/dev/null | grep -q X25519MLKEM768; then
-    sed -i 's|^[[:space:]]*# TLS_GROUPS_LINE$|    ssl_conf_command Groups X25519MLKEM768/secp384r1;|' /etc/nginx/sites-available/market-pie5-bot
+  # Do not install the port 443 server, and do not continue, when the
+  # hybrid group is missing. OpenSSL 3.0 fails this probe.
+  if ! openssl list -tls1_3 -tls-groups 2>/dev/null | grep -q X25519MLKEM768; then
+    echo "OpenSSL 3.5 or newer is required for the hybrid key exchange (X25519MLKEM768)."
+    echo "The port 443 server was not installed."
+    exit 1
   fi
+  cp /tmp/nginx-market-pie5-bot.conf /etc/nginx/sites-available/market-pie5-bot
+  sed -i 's|^[[:space:]]*# TLS_GROUPS_LINE$|    ssl_conf_command Groups X25519MLKEM768;|' /etc/nginx/sites-available/market-pie5-bot
   echo "   ✓ TLS config installed"
 fi
 

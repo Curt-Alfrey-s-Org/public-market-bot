@@ -55,21 +55,16 @@ server {
     ssl_certificate /etc/letsencrypt/live/market-bot.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/market-bot.example.com/privkey.pem;
     
-    # NSA CSA PP-26-4956. TLS 1.2 is ECDHE + AES-256-GCM only (no static RSA,
-    # 3DES, RC4, SHA-1, MD5, or DHE). Groups is unset so OpenSSL's own default
-    # list applies (3.5+ already offers X25519MLKEM768). Do not pin secp384r1:
-    # that replaces those defaults. The webserver install step inserts
-    # X25519MLKEM768/secp384r1 only when `openssl list -tls1_3 -tls-groups`
-    # shows that group. The slash is a separate preference tier
-    # (SSL_CTX_set1_groups_list), so a secp384r1 key share gets
-    # HelloRetryRequest. A colon does not prefer the earlier name.
-    # OpenSSL 3.0 has no hybrid name and rejects "?", so the marker below
-    # stays a comment and nginx -t still passes.
-    # ssl_conf_command needs nginx 1.19.4+. One ssl_protocols line only.
-    # RSA certificates are not rotated here. RSA is not post-quantum.
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_prefer_server_ciphers off;
-    ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384;
+    # NSA CSA PP-26-4956. This server is TLS 1.3 only. One ssl_protocols line.
+    # Groups is unset in this file. Do not pin secp384r1: that replaces
+    # OpenSSL 3.5 defaults, and OpenSSL 3.0 rejects both "?" and the name
+    # X25519MLKEM768, so nginx -t of this sample still passes on 3.0.
+    # The install step writes "Groups X25519MLKEM768" only when
+    # `openssl list -tls1_3 -tls-groups` shows that group. No classical
+    # group is added on that line. If the probe misses, the install exits
+    # and does not load this port 443 server.
+    # ssl_conf_command needs nginx 1.19.4+. RSA is not post-quantum.
+    ssl_protocols TLSv1.3;
     ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;
     # TLS_GROUPS_LINE
     
@@ -168,9 +163,11 @@ echo "   sudo ln -sf $NGINX_CONFIG $NGINX_ENABLED"
 echo "   sudo nginx -t && sudo systemctl reload nginx"
 echo "   sudo certbot certonly --webroot -w /var/www/certbot -d market-bot.example.com"
 echo ""
-echo "3. Install the TLS server only after fullchain.pem exists (Groups stays unset on OpenSSL 3.0):"
+echo "3. Install the TLS server only after fullchain.pem exists and only if this OpenSSL has X25519MLKEM768."
+echo "   If the probe fails, stop. Do not copy the port 443 server."
+echo "   if ! openssl list -tls1_3 -tls-groups 2>/dev/null | grep -q X25519MLKEM768; then echo 'OpenSSL 3.5 or newer is required for the hybrid key exchange (X25519MLKEM768). The port 443 server was not installed.'; exit 1; fi"
 echo "   sudo cp /tmp/nginx-market-pie5-bot.conf $NGINX_CONFIG"
-echo "   if openssl list -tls1_3 -tls-groups 2>/dev/null | grep -q X25519MLKEM768; then sudo sed -i 's|^[[:space:]]*# TLS_GROUPS_LINE$|    ssl_conf_command Groups X25519MLKEM768/secp384r1;|' $NGINX_CONFIG; fi"
+echo "   sudo sed -i 's|^[[:space:]]*# TLS_GROUPS_LINE$|    ssl_conf_command Groups X25519MLKEM768;|' $NGINX_CONFIG"
 echo "   sudo nginx -t && sudo systemctl reload nginx"
 echo ""
 echo "4. Test:"
