@@ -219,6 +219,34 @@ def _get_hmac_key():
     """
     return _get_token_encryption_key()
 
+
+_TOKEN_ALG_AES = "AES-256-GCM"
+_TOKEN_ENVELOPE_V2 = 2
+
+
+def _token_hmac_legacy(hmac_key: bytes, encrypted_str: str) -> str:
+    """HMAC over ciphertext only. Fernet files written before envelope v2."""
+    return hmac.new(
+        hmac_key, encrypted_str.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+
+def _token_hmac_v2(hmac_key: bytes, alg: str, encrypted_str: str) -> str:
+    """HMAC over the envelope that selects the cipher, not ciphertext alone.
+
+    The length prefix keeps alg and data from sliding into each other.
+    """
+    alg_b = alg.encode("utf-8")
+    message = (
+        b"v2\n"
+        + str(len(alg_b)).encode("ascii")
+        + b"\n"
+        + alg_b
+        + b"\n"
+        + encrypted_str.encode("utf-8")
+    )
+    return hmac.new(hmac_key, message, hashlib.sha256).hexdigest()
+
 def _mask_sensitive_value(value: str, show_chars: int = 4) -> str:
     """
     Mask a sensitive value for logging, showing only a few characters.
@@ -477,21 +505,17 @@ class SchwabAuthenticator:
                 json.dump(token_data, f, indent=2)
             return
         
-        # AES-256-GCM for new token files. HMAC-SHA256 is checked before decrypt.
-        # Existing files without alg stay Fernet (AES-128) and still load.
+        # Envelope v2 binds alg into the HMAC. Legacy Fernet files have no alg
+        # and no v; their HMAC is still over data only and they still load.
         from aes_secret import encrypt_aes256_gcm
         token_json = json.dumps(token_data)
         encrypted_str = encrypt_aes256_gcm(token_json, encryption_key)[len("enc2:"):]
-
-        hmac_hash = hmac.new(
-            hmac_key,
-            encrypted_str.encode('utf-8'),
-            hashlib.sha256
-        ).hexdigest()
+        hmac_hash = _token_hmac_v2(hmac_key, _TOKEN_ALG_AES, encrypted_str)
 
         encrypted_wrapper = {
             'encrypted': True,
-            'alg': 'AES-256-GCM',
+            'v': _TOKEN_ENVELOPE_V2,
+            'alg': _TOKEN_ALG_AES,
             'data': encrypted_str,
             'hmac': hmac_hash
         }
@@ -501,6 +525,31 @@ class SchwabAuthenticator:
         
         logger.debug(f"Saved encrypted token with HMAC to {self.token_path}")
     
+    def _reject_token_hmac(self) -> None:
+        """Integrity failure. Call this before any decrypt attempt."""
+        logger.error("Token HMAC verification failed - possible tampering detected")
+        error_msg = """Token integrity check failed - HMAC mismatch.
+
+This means:
+  1. The token file may have been tampered with or corrupted
+  2. The encryption key is different from when the token was created
+  3. The token file format is incompatible with current version
+
+Recovery Options:
+
+Option 1: Delete the token and re-authenticate (RECOMMENDED)
+  - rm {}
+  - Restart the bot to create a fresh token with current encryption key
+
+Option 2: Verify encryption key matches
+  - Ensure SCHWAB_TOKEN_ENCRYPTION_KEY or MP5_ENCRYPTION_KEY is correct
+  - The key must be EXACTLY the same as when token was created
+
+Option 3: Use simulation mode (no Schwab API)
+  - Set SCHWAB_API_ENABLED=off in .env
+  - Set SCHWAB_SANDBOX_MODE=false in .env""".format(self.token_path)
+        raise ValueError(error_msg)
+
     def _load_encrypted_token(self) -> Optional[dict]:
         """
         Load token data with optional decryption and HMAC integrity verification.
@@ -564,52 +613,38 @@ Solutions:
 Note: If this is a new environment, copy the encryption key from where the token was created.""".format(self.token_path, self.token_path)
             raise ValueError(error_msg)
         
-        encrypted_str = data['data']
+        encrypted_str = data.get('data')
         stored_hmac = data.get('hmac', '')
-        
-        # Verify HMAC integrity BEFORE attempting decryption
-        # This provides early detection of tampering
-        computed_hmac = hmac.new(
-            hmac_key,
-            encrypted_str.encode('utf-8'),
-            hashlib.sha256
-        ).hexdigest()
-        
+        if not isinstance(encrypted_str, str) or not isinstance(stored_hmac, str):
+            self._reject_token_hmac()
+
+        # v2 (and any file that names alg) MACs the selector plus the blob.
+        # A changed or removed alg fails compare_digest before decrypt.
+        # Files with neither v nor alg are the old Fernet envelope: HMAC is
+        # over data only, then Fernet decrypt.
+        if data.get('v') == _TOKEN_ENVELOPE_V2 or 'alg' in data:
+            alg_raw = data.get('alg')
+            alg_for_mac = '' if alg_raw is None else str(alg_raw)
+            computed_hmac = _token_hmac_v2(hmac_key, alg_for_mac, encrypted_str)
+            legacy_fernet = False
+        else:
+            alg_for_mac = None
+            computed_hmac = _token_hmac_legacy(hmac_key, encrypted_str)
+            legacy_fernet = True
+
         if not hmac.compare_digest(computed_hmac, stored_hmac):
-            logger.error("Token HMAC verification failed - possible tampering detected")
-            error_msg = """Token integrity check failed - HMAC mismatch.
+            self._reject_token_hmac()
 
-This means:
-  1. The token file may have been tampered with or corrupted
-  2. The encryption key is different from when the token was created
-  3. The token file format is incompatible with current version
-
-Recovery Options:
-
-Option 1: Delete the token and re-authenticate (RECOMMENDED)
-  - rm {}
-  - Restart the bot to create a fresh token with current encryption key
-
-Option 2: Verify encryption key matches
-  - Ensure SCHWAB_TOKEN_ENCRYPTION_KEY or MP5_ENCRYPTION_KEY is correct
-  - The key must be EXACTLY the same as when token was created
-
-Option 3: Use simulation mode (no Schwab API)
-  - Set SCHWAB_API_ENABLED=off in .env
-  - Set SCHWAB_SANDBOX_MODE=false in .env""".format(self.token_path)
-            raise ValueError(error_msg)
-        
-        # HMAC verified, now decrypt the token.
-        # alg AES-256-GCM is the current write path. Missing alg is Fernet.
+        # HMAC verified, now decrypt with the cipher the MAC bound.
         try:
-            if data.get('alg') == 'AES-256-GCM':
+            if legacy_fernet:
+                fernet = Fernet(encryption_key)
+                token_json = fernet.decrypt(encrypted_str.encode('utf-8')).decode('utf-8')
+            elif alg_for_mac == _TOKEN_ALG_AES:
                 from aes_secret import decrypt_aes256_gcm
                 token_json = decrypt_aes256_gcm(
                     "enc2:" + encrypted_str, encryption_key
                 )
-            elif data.get('alg') in (None, '', 'Fernet'):
-                fernet = Fernet(encryption_key)
-                token_json = fernet.decrypt(encrypted_str.encode('utf-8')).decode('utf-8')
             else:
                 raise ValueError("unsupported token alg")
             token_data = json.loads(token_json)
