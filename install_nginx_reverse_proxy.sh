@@ -14,8 +14,19 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 echo "1️⃣  Installing Nginx reverse proxy config..."
-cp /tmp/nginx-market-pie5-bot.conf /etc/nginx/sites-available/market-pie5-bot
-echo "   ✓ Config installed"
+CERT="/etc/letsencrypt/live/market-bot.example.com/fullchain.pem"
+# The TLS file references fullchain.pem. Load the HTTP file until that cert exists
+# so nginx -t can pass and the HTTP challenge can be served.
+if [[ ! -f "$CERT" && -f /tmp/nginx-market-pie5-bot-http.conf ]]; then
+  cp /tmp/nginx-market-pie5-bot-http.conf /etc/nginx/sites-available/market-pie5-bot
+  echo "   ✓ HTTP config installed (certificate files are not on disk yet)"
+else
+  cp /tmp/nginx-market-pie5-bot.conf /etc/nginx/sites-available/market-pie5-bot
+  if openssl list -tls1_3 -tls-groups 2>/dev/null | grep -q X25519MLKEM768; then
+    sed -i 's|^[[:space:]]*# TLS_GROUPS_LINE$|    ssl_conf_command Groups X25519MLKEM768/secp384r1;|' /etc/nginx/sites-available/market-pie5-bot
+  fi
+  echo "   ✓ TLS config installed"
+fi
 
 echo ""
 echo "2️⃣  Enabling the site..."
@@ -37,11 +48,14 @@ systemctl reload nginx
 echo "   ✓ Nginx reloaded"
 
 echo ""
-echo "5️⃣  Setting up SSL certificate..."
-echo ""
-echo "   Run this command to get an SSL cert from Let's Encrypt:"
-echo "   sudo certbot certonly --nginx -d market-bot.example.com"
-echo ""
+if [[ ! -f "$CERT" ]]; then
+  echo "5️⃣  Certificate files are not on disk yet. nginx is serving HTTP only."
+  echo "   sudo mkdir -p /var/www/certbot"
+  echo "   sudo certbot certonly --webroot -w /var/www/certbot -d market-bot.example.com"
+  echo "   Then rerun this script so the TLS server is installed."
+  echo "   Do not use certbot --nginx."
+  echo ""
+fi
 
 echo "=========================================="
 echo "✅ Nginx reverse proxy installed!"

@@ -131,6 +131,7 @@ class TestTokenEncryption(unittest.TestCase):
         self.assertTrue(saved_data['encrypted'])
         self.assertIn('hmac', saved_data)
         self.assertIn('data', saved_data)
+        self.assertEqual(saved_data.get('alg'), 'AES-256-GCM')
         
         # Verify the data is not plain text
         self.assertNotIn('access_token', str(saved_data['data']))
@@ -169,7 +170,36 @@ class TestTokenEncryption(unittest.TestCase):
         self.assertEqual(loaded_token['expires_at'], test_token['expires_at'])
         
         print("✓ Encrypted token loaded and decrypted successfully")
-    
+
+    @patch('schwab_auth.SCHWAB_PY_AVAILABLE', True)
+    @patch('schwab_auth.auth')
+    def test_legacy_fernet_token_still_loads(self, mock_auth):
+        """Existing Fernet token files (no alg) still decrypt."""
+        import hmac
+        import hashlib
+        from schwab_auth import SchwabAuthenticator
+
+        auth_obj = SchwabAuthenticator(
+            api_key="change-me",
+            app_secret="change-me",
+            callback_url="https://127.0.0.1:8182",
+            token_path=self.temp_token_path,
+            encrypt_token=True
+        )
+        token = {
+            "access_token": "legacy-access",
+            "refresh_token": "legacy-refresh",
+            "expires_at": 1
+        }
+        blob = Fernet(self.test_key).encrypt(json.dumps(token).encode()).decode()
+        digest = hmac.new(self.test_key, blob.encode(), hashlib.sha256).hexdigest()
+        with open(self.temp_token_path, 'w') as handle:
+            json.dump({"encrypted": True, "data": blob, "hmac": digest}, handle)
+
+        loaded = auth_obj._load_encrypted_token()
+        self.assertEqual(loaded["access_token"], "legacy-access")
+        print("✓ Legacy Fernet token file still loads")
+
     @patch('schwab_auth.SCHWAB_PY_AVAILABLE', True)
     @patch('schwab_auth.auth')
     def test_token_hmac_verification(self, mock_auth):

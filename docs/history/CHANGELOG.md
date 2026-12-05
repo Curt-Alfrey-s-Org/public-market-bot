@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Host nginx sample in `deploy_website.sh` no longer uses `HIGH:!aNULL:!MD5`. TLS 1.2 is ECDHE + AES-256-GCM only. Groups is unset so OpenSSL defaults apply. On the webserver, TLS 1.3 groups become `X25519MLKEM768/secp384r1` when that group exists (slash = higher preference tier). OpenSSL 3.0 leaves Groups unset so `nginx -t` passes.
+- New OAuth token files and `enc2:` env values use AES-256-GCM. Existing Fernet (AES-128) values still decrypt. RSA is not post-quantum; no live keys were rotated.
+
 ### Fixed / Security (2026-09-26 round 2 review)
 - **Admins can delete users on Postgres again.** `DELETE /api/users/{username}` returned 500
   (FK violation) for any user with verification tokens or audit rows; those rows are now removed or

@@ -224,6 +224,23 @@ server {
     ssl_certificate /etc/letsencrypt/live/market-bot.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/market-bot.example.com/privkey.pem;
 
+    # Same TLS profile as deploy_website.sh (NSA CSA PP-26-4956).
+    # Do not leave nginx's default HIGH:!aNULL:!MD5 cipher list.
+    # Do not set Groups here. An explicit secp384r1 list replaces OpenSSL
+    # 3.5 defaults, which already offer X25519MLKEM768. On the webserver,
+    # before nginx -t, if `openssl list -tls1_3 -tls-groups` shows
+    # X25519MLKEM768, replace the TLS_GROUPS_LINE marker with
+    # `ssl_conf_command Groups X25519MLKEM768/secp384r1;`
+    # The slash is a higher preference tier, so a secp384r1 key share gets
+    # HelloRetryRequest. A colon does not prefer the earlier name.
+    # OpenSSL 3.0 leaves the marker as a comment. ssl_conf_command needs
+    # nginx 1.19.4+. One ssl_protocols line only. RSA is not post-quantum.
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384;
+    ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;
+    # TLS_GROUPS_LINE
+
     location / {
         proxy_pass http://127.0.0.1:8002;
         proxy_set_header Host $host;
@@ -453,8 +470,10 @@ server {
 
 1. **Set up SSL certificate:**
    ```bash
-   sudo apt install certbot python3-certbot-nginx
-   sudo certbot --nginx -d market-bot.example.com
+   sudo apt install certbot
+   sudo mkdir -p /var/www/certbot
+   # HTTP site and nginx -t first. Add the port 443 server only after fullchain.pem exists.
+   sudo certbot certonly --webroot -w /var/www/certbot -d market-bot.example.com
    ```
 
 2. **Install PostgreSQL:**

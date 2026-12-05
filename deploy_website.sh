@@ -36,9 +36,15 @@ upstream bot_api {
 server {
     listen 80;
     server_name market-bot.example.com;
-    
-    # Redirect HTTP to HTTPS
-    return 301 https://$server_name$request_uri;
+
+    # Certbot challenge. This location is served before the redirect.
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://$server_name$request_uri;
+    }
 }
 
 server {
@@ -49,10 +55,23 @@ server {
     ssl_certificate /etc/letsencrypt/live/market-bot.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/market-bot.example.com/privkey.pem;
     
-    # Modern SSL configuration
+    # NSA CSA PP-26-4956. TLS 1.2 is ECDHE + AES-256-GCM only (no static RSA,
+    # 3DES, RC4, SHA-1, MD5, or DHE). Groups is unset so OpenSSL's own default
+    # list applies (3.5+ already offers X25519MLKEM768). Do not pin secp384r1:
+    # that replaces those defaults. The webserver install step inserts
+    # X25519MLKEM768/secp384r1 only when `openssl list -tls1_3 -tls-groups`
+    # shows that group. The slash is a separate preference tier
+    # (SSL_CTX_set1_groups_list), so a secp384r1 key share gets
+    # HelloRetryRequest. A colon does not prefer the earlier name.
+    # OpenSSL 3.0 has no hybrid name and rejects "?", so the marker below
+    # stays a comment and nginx -t still passes.
+    # ssl_conf_command needs nginx 1.19.4+. One ssl_protocols line only.
+    # RSA certificates are not rotated here. RSA is not post-quantum.
     ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_ciphers HIGH:!aNULL:!MD5;
-    ssl_prefer_server_ciphers on;
+    ssl_prefer_server_ciphers off;
+    ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384;
+    ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;
+    # TLS_GROUPS_LINE
     
     # Security headers
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -114,21 +133,47 @@ server {
 }
 NGINX_EOF
 
+cat > /tmp/nginx-market-pie5-bot-http.conf << 'NGINX_EOF'
+# HTTP only. Install this file, pass nginx -t, and obtain the certificate
+# before installing nginx-market-pie5-bot.conf (that file's port 443 server
+# requires fullchain.pem).
+server {
+    listen 80;
+    server_name market-bot.example.com;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        proxy_pass http://192.0.2.21:8001;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+NGINX_EOF
+
 echo "✓ Config created at /tmp/nginx-market-pie5-bot.conf"
+echo "✓ HTTP-only config created at /tmp/nginx-market-pie5-bot-http.conf"
 echo ""
 echo "📋 Next steps:"
 echo ""
-echo "1. Copy config to webserver:"
-echo "   scp /tmp/nginx-market-pie5-bot.conf operator@$WEBSERVER_IP:/tmp/"
+echo "1. Copy configs to the webserver:"
+echo "   scp /tmp/nginx-market-pie5-bot-http.conf /tmp/nginx-market-pie5-bot.conf operator@$WEBSERVER_IP:/tmp/"
 echo ""
-echo "2. On webserver, install config:"
-echo "   sudo cp /tmp/nginx-market-pie5-bot.conf $NGINX_CONFIG"
+echo "2. On the webserver, serve the HTTP challenge and pass nginx -t before any 443 server:"
+echo "   sudo mkdir -p /var/www/certbot"
+echo "   sudo cp /tmp/nginx-market-pie5-bot-http.conf $NGINX_CONFIG"
 echo "   sudo ln -sf $NGINX_CONFIG $NGINX_ENABLED"
-echo "   sudo nginx -t"
-echo "   sudo systemctl reload nginx"
+echo "   sudo nginx -t && sudo systemctl reload nginx"
+echo "   sudo certbot certonly --webroot -w /var/www/certbot -d market-bot.example.com"
 echo ""
-echo "3. Set up SSL (on webserver):"
-echo "   sudo certbot certonly --nginx -d market-bot.example.com"
+echo "3. Install the TLS server only after fullchain.pem exists (Groups stays unset on OpenSSL 3.0):"
+echo "   sudo cp /tmp/nginx-market-pie5-bot.conf $NGINX_CONFIG"
+echo "   if openssl list -tls1_3 -tls-groups 2>/dev/null | grep -q X25519MLKEM768; then sudo sed -i 's|^[[:space:]]*# TLS_GROUPS_LINE$|    ssl_conf_command Groups X25519MLKEM768/secp384r1;|' $NGINX_CONFIG; fi"
+echo "   sudo nginx -t && sudo systemctl reload nginx"
 echo ""
 echo "4. Test:"
 echo "   curl -I https://market-bot.example.com/"
