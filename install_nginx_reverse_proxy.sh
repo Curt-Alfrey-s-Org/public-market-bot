@@ -30,10 +30,18 @@ else
   fi
   # Test a copy before it replaces the enabled HTTP site. nginx -t uses
   # nginx's libssl, which can disagree with the openssl CLI.
-  CANDIDATE=/etc/nginx/sites-available/market-pie5-bot.tls-candidate
-  cp /tmp/nginx-market-pie5-bot.conf "$CANDIDATE"
-  sed -i 's|^[[:space:]]*# TLS_GROUPS_LINE$|    ssl_conf_command Groups X25519MLKEM768;|' "$CANDIDATE"
-  cat > /tmp/nginx-market-tls-test.conf <<EOF
+  if [[ -L /tmp/nginx-market-pie5-bot.conf || ! -f /tmp/nginx-market-pie5-bot.conf ]]; then
+    echo "refusing a TLS source that is not a regular file"
+    exit 1
+  fi
+  CANDIDATE=$(mktemp)
+  TESTCONF=$(mktemp)
+  if [[ -L "$CANDIDATE" || ! -f "$CANDIDATE" || -L "$TESTCONF" || ! -f "$TESTCONF" ]]; then
+    echo "refusing a temp path that is not a regular file"
+    exit 1
+  fi
+  sed 's|^[[:space:]]*# TLS_GROUPS_LINE$|    ssl_conf_command Groups X25519MLKEM768;|' /tmp/nginx-market-pie5-bot.conf > "$CANDIDATE"
+  cat > "$TESTCONF" <<EOF
 worker_processes 1;
 error_log /var/log/nginx/market-tls-candidate.err;
 pid /run/nginx-market-tls-candidate.pid;
@@ -47,13 +55,17 @@ http {
   include $CANDIDATE;
 }
 EOF
-  if ! nginx -t -c /tmp/nginx-market-tls-test.conf; then
-    rm -f "$CANDIDATE" /tmp/nginx-market-tls-test.conf
+  if [[ -L "$CANDIDATE" || ! -f "$CANDIDATE" || -L "$TESTCONF" || ! -f "$TESTCONF" ]]; then
+    echo "refusing a temp path that is not a regular file"
+    exit 1
+  fi
+  if ! nginx -t -c "$TESTCONF"; then
+    rm -f "$CANDIDATE" "$TESTCONF"
     echo "nginx -t failed. The HTTP bootstrap was left in place. The port 443 server was not installed."
     exit 1
   fi
-  cp "$CANDIDATE" /etc/nginx/sites-available/market-pie5-bot
-  rm -f "$CANDIDATE" /tmp/nginx-market-tls-test.conf
+  cp -- "$CANDIDATE" /etc/nginx/sites-available/market-pie5-bot
+  rm -f "$CANDIDATE" "$TESTCONF"
   echo "   ✓ TLS config installed"
 fi
 
@@ -65,8 +77,8 @@ echo "   ✓ Site enabled"
 echo ""
 echo "3️⃣  Testing Nginx config..."
 if ! nginx -t; then
-    if [[ -f /tmp/nginx-market-pie5-bot-http.conf && -f "$CERT" ]]; then
-        cp /tmp/nginx-market-pie5-bot-http.conf /etc/nginx/sites-available/market-pie5-bot
+    if [[ -f "$CERT" && -f /tmp/nginx-market-pie5-bot-http.conf && ! -L /tmp/nginx-market-pie5-bot-http.conf ]]; then
+        cp -- /tmp/nginx-market-pie5-bot-http.conf /etc/nginx/sites-available/market-pie5-bot
     fi
     echo "   nginx -t failed. The HTTP bootstrap was left in place."
     exit 1
