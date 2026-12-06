@@ -15,10 +15,36 @@ fi
 
 echo "1️⃣  Installing Nginx reverse proxy config..."
 CERT="/etc/letsencrypt/live/market-bot.example.com/fullchain.pem"
+
+# [[ -f ]] follows symlinks. A fixed /tmp nginx file is installed only when
+# stat says it is a regular file, not a symlink, and owned by the sudo user.
+fixed_nginx_ok() {
+  local path=$1
+  local invoke_uid=${SUDO_UID:-}
+  local kind owner
+  if [[ -z "$invoke_uid" ]]; then
+    echo "refusing $path: no sudo user to match"
+    return 1
+  fi
+  if [[ -L "$path" ]]; then
+    echo "refusing $path: symlink"
+    return 1
+  fi
+  kind=$(stat -c %F -- "$path" 2>/dev/null || true)
+  owner=$(stat -c %u -- "$path" 2>/dev/null || true)
+  if [[ "$kind" != "regular file" || "$owner" != "$invoke_uid" ]]; then
+    echo "refusing $path: not a regular file owned by the sudo user"
+    return 1
+  fi
+}
+
 # The TLS file references fullchain.pem. Load the HTTP file until that cert exists
 # so nginx -t can pass and the HTTP challenge can be served.
-if [[ ! -f "$CERT" && -f /tmp/nginx-market-pie5-bot-http.conf ]]; then
-  cp /tmp/nginx-market-pie5-bot-http.conf /etc/nginx/sites-available/market-pie5-bot
+if [[ ! -f "$CERT" ]]; then
+  if ! fixed_nginx_ok /tmp/nginx-market-pie5-bot-http.conf; then
+    exit 1
+  fi
+  cp -- /tmp/nginx-market-pie5-bot-http.conf /etc/nginx/sites-available/market-pie5-bot
   echo "   ✓ HTTP config installed (certificate files are not on disk yet)"
 else
   # Do not install the port 443 server, and do not continue, when the
@@ -30,8 +56,7 @@ else
   fi
   # Test a copy before it replaces the enabled HTTP site. nginx -t uses
   # nginx's libssl, which can disagree with the openssl CLI.
-  if [[ -L /tmp/nginx-market-pie5-bot.conf || ! -f /tmp/nginx-market-pie5-bot.conf ]]; then
-    echo "refusing a TLS source that is not a regular file"
+  if ! fixed_nginx_ok /tmp/nginx-market-pie5-bot.conf; then
     exit 1
   fi
   CANDIDATE=$(mktemp)
@@ -77,7 +102,7 @@ echo "   ✓ Site enabled"
 echo ""
 echo "3️⃣  Testing Nginx config..."
 if ! nginx -t; then
-    if [[ -f "$CERT" && -f /tmp/nginx-market-pie5-bot-http.conf && ! -L /tmp/nginx-market-pie5-bot-http.conf ]]; then
+    if [[ -f "$CERT" ]] && fixed_nginx_ok /tmp/nginx-market-pie5-bot-http.conf; then
         cp -- /tmp/nginx-market-pie5-bot-http.conf /etc/nginx/sites-available/market-pie5-bot
     fi
     echo "   nginx -t failed. The HTTP bootstrap was left in place."
