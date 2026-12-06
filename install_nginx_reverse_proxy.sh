@@ -40,11 +40,17 @@ fixed_nginx_ok() {
 
 # The TLS file references fullchain.pem. Load the HTTP file until that cert exists
 # so nginx -t can pass and the HTTP challenge can be served.
+SITE=/etc/nginx/sites-available/market-pie5-bot
+PREVIOUS=""
+if [[ -e "$SITE" && ! -L "$SITE" ]]; then
+  PREVIOUS=$(mktemp)
+  cp -- "$SITE" "$PREVIOUS"
+fi
 if [[ ! -f "$CERT" ]]; then
   if ! fixed_nginx_ok /tmp/nginx-market-pie5-bot-http.conf; then
     exit 1
   fi
-  cp -- /tmp/nginx-market-pie5-bot-http.conf /etc/nginx/sites-available/market-pie5-bot
+  cp -- /tmp/nginx-market-pie5-bot-http.conf "$SITE"
   echo "   ✓ HTTP config installed (certificate files are not on disk yet)"
 else
   # Do not install the port 443 server, and do not continue, when the
@@ -86,10 +92,10 @@ EOF
   fi
   if ! nginx -t -c "$TESTCONF"; then
     rm -f "$CANDIDATE" "$TESTCONF"
-    echo "nginx -t failed. The HTTP bootstrap was left in place. The port 443 server was not installed."
+    echo "nginx -t failed. The installed site was left in place. The port 443 server was not installed."
     exit 1
   fi
-  cp -- "$CANDIDATE" /etc/nginx/sites-available/market-pie5-bot
+  cp -- "$CANDIDATE" "$SITE"
   rm -f "$CANDIDATE" "$TESTCONF"
   echo "   ✓ TLS config installed"
 fi
@@ -102,10 +108,15 @@ echo "   ✓ Site enabled"
 echo ""
 echo "3️⃣  Testing Nginx config..."
 if ! nginx -t; then
-    if [[ -f "$CERT" ]] && fixed_nginx_ok /tmp/nginx-market-pie5-bot-http.conf; then
-        cp -- /tmp/nginx-market-pie5-bot-http.conf /etc/nginx/sites-available/market-pie5-bot
+    if [[ -n "$PREVIOUS" && -s "$PREVIOUS" && ! -L "$PREVIOUS" ]]; then
+        cp -- "$PREVIOUS" "$SITE"
+        echo "   nginx -t failed. The previous site file was restored."
+    elif [[ ! -f "$CERT" ]] && fixed_nginx_ok /tmp/nginx-market-pie5-bot-http.conf; then
+        cp -- /tmp/nginx-market-pie5-bot-http.conf "$SITE"
+        echo "   nginx -t failed. No previous site existed and the certificate is absent, so the HTTP bootstrap was installed."
+    else
+        echo "   nginx -t failed. The HTTP bootstrap was not installed over an existing site."
     fi
-    echo "   nginx -t failed. The HTTP bootstrap was left in place."
     exit 1
 fi
 echo "   ✓ Config is valid"
