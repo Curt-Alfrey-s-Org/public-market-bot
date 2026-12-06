@@ -173,19 +173,17 @@ def _decrypt_sensitive_value(value):
     if not isinstance(value, str):
         value = str(value)
     
-    # Check if value is encrypted (starts with 'enc:')
-    if value.startswith("enc:"):
+    # enc2: is AES-256-GCM. enc: is legacy Fernet.
+    if value.startswith("enc2:") or value.startswith("enc:"):
         try:
             key = _get_encryption_key()
             if key is None:
                 return ""
-            fernet = Fernet(key)
-            encrypted_token = value[4:]  # Remove 'enc:' prefix
-            decrypted_bytes = fernet.decrypt(encrypted_token.encode("utf-8"))
-            return decrypted_bytes.decode("utf-8")
-        except Exception as e:
-            # Log decryption failure for debugging
-            logger.debug(f"Failed to decrypt environment variable: {e}")
+            from aes_secret import decrypt_stored_secret
+            return decrypt_stored_secret(value, key)
+        except Exception:
+            # Do not log the exception text; it can echo ciphertext.
+            logger.debug("Failed to decrypt environment variable")
             return ""
     
     return value

@@ -29,7 +29,7 @@ This will:
 
 After the script completes, run:
 ```bash
-sudo certbot certonly --nginx -d market-bot.example.com
+sudo certbot certonly --webroot -w /var/www/certbot -d market-bot.example.com
 ```
 
 This will:

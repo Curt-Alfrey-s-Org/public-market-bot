@@ -224,6 +224,17 @@ server {
     ssl_certificate /etc/letsencrypt/live/market-bot.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/market-bot.example.com/privkey.pem;
 
+    # Same TLS profile as deploy_website.sh (NSA CSA PP-26-4956).
+    # TLS 1.3 only. One ssl_protocols line. Groups stays unset in this sample.
+    # Do not pin secp384r1. OpenSSL 3.0 rejects "?" and X25519MLKEM768, so
+    # nginx -t of this sample passes with the marker left as a comment.
+    # The install step writes `ssl_conf_command Groups X25519MLKEM768;`
+    # only when that group exists, and does not install this server otherwise.
+    # ssl_conf_command needs nginx 1.19.4+. RSA is not post-quantum.
+    ssl_protocols TLSv1.3;
+    ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;
+    # TLS_GROUPS_LINE
+
     location / {
         proxy_pass http://127.0.0.1:8002;
         proxy_set_header Host $host;
@@ -453,8 +464,10 @@ server {
 
 1. **Set up SSL certificate:**
    ```bash
-   sudo apt install certbot python3-certbot-nginx
-   sudo certbot --nginx -d market-bot.example.com
+   sudo apt install certbot
+   sudo mkdir -p /var/www/certbot
+   # HTTP site and nginx -t first. Add the port 443 server only after fullchain.pem exists.
+   sudo certbot certonly --webroot -w /var/www/certbot -d market-bot.example.com
    ```
 
 2. **Install PostgreSQL:**
