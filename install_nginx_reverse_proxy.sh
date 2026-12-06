@@ -16,26 +16,26 @@ fi
 echo "1️⃣  Installing Nginx reverse proxy config..."
 CERT="/etc/letsencrypt/live/market-bot.example.com/fullchain.pem"
 
-# [[ -f ]] follows symlinks. A fixed /tmp nginx file is installed only when
-# stat says it is a regular file, not a symlink, and owned by the sudo user.
+# [[ -f ]] follows symlinks, so reject a symlink first. GNU stat -c %F
+# translates "regular file", so do not compare that text. Keep the numeric owner.
 fixed_nginx_ok() {
   local path=$1
   local invoke_uid=${SUDO_UID:-}
-  local kind owner
+  local owner
   if [[ -z "$invoke_uid" ]]; then
     echo "refusing $path: no sudo user to match"
     return 1
   fi
-  if [[ -L "$path" ]]; then
-    echo "refusing $path: symlink"
-    return 1
+  if [[ ! -L "$path" && -f "$path" ]]; then
+    owner=$(stat -c %u -- "$path" 2>/dev/null || true)
+    if [[ "$owner" != "$invoke_uid" ]]; then
+      echo "refusing $path: not owned by the sudo user"
+      return 1
+    fi
+    return 0
   fi
-  kind=$(stat -c %F -- "$path" 2>/dev/null || true)
-  owner=$(stat -c %u -- "$path" 2>/dev/null || true)
-  if [[ "$kind" != "regular file" || "$owner" != "$invoke_uid" ]]; then
-    echo "refusing $path: not a regular file owned by the sudo user"
-    return 1
-  fi
+  echo "refusing $path: not a regular file owned by the sudo user"
+  return 1
 }
 
 # The TLS file references fullchain.pem. Load the HTTP file until that cert exists
