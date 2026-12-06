@@ -28,8 +28,32 @@ else
     echo "The port 443 server was not installed."
     exit 1
   fi
-  cp /tmp/nginx-market-pie5-bot.conf /etc/nginx/sites-available/market-pie5-bot
-  sed -i 's|^[[:space:]]*# TLS_GROUPS_LINE$|    ssl_conf_command Groups X25519MLKEM768;|' /etc/nginx/sites-available/market-pie5-bot
+  # Test a copy before it replaces the enabled HTTP site. nginx -t uses
+  # nginx's libssl, which can disagree with the openssl CLI.
+  CANDIDATE=/etc/nginx/sites-available/market-pie5-bot.tls-candidate
+  cp /tmp/nginx-market-pie5-bot.conf "$CANDIDATE"
+  sed -i 's|^[[:space:]]*# TLS_GROUPS_LINE$|    ssl_conf_command Groups X25519MLKEM768;|' "$CANDIDATE"
+  cat > /tmp/nginx-market-tls-test.conf <<EOF
+worker_processes 1;
+error_log /var/log/nginx/market-tls-candidate.err;
+pid /run/nginx-market-tls-candidate.pid;
+events { worker_connections 64; }
+http {
+  client_body_temp_path /var/lib/nginx/body;
+  proxy_temp_path /var/lib/nginx/proxy;
+  fastcgi_temp_path /var/lib/nginx/fastcgi;
+  uwsgi_temp_path /var/lib/nginx/uwsgi;
+  scgi_temp_path /var/lib/nginx/scgi;
+  include $CANDIDATE;
+}
+EOF
+  if ! nginx -t -c /tmp/nginx-market-tls-test.conf; then
+    rm -f "$CANDIDATE" /tmp/nginx-market-tls-test.conf
+    echo "nginx -t failed. The HTTP bootstrap was left in place. The port 443 server was not installed."
+    exit 1
+  fi
+  cp "$CANDIDATE" /etc/nginx/sites-available/market-pie5-bot
+  rm -f "$CANDIDATE" /tmp/nginx-market-tls-test.conf
   echo "   ✓ TLS config installed"
 fi
 
@@ -40,9 +64,11 @@ echo "   ✓ Site enabled"
 
 echo ""
 echo "3️⃣  Testing Nginx config..."
-nginx -t
-if [ $? -ne 0 ]; then
-    echo "   ❌ Config test failed!"
+if ! nginx -t; then
+    if [[ -f /tmp/nginx-market-pie5-bot-http.conf && -f "$CERT" ]]; then
+        cp /tmp/nginx-market-pie5-bot-http.conf /etc/nginx/sites-available/market-pie5-bot
+    fi
+    echo "   nginx -t failed. The HTTP bootstrap was left in place."
     exit 1
 fi
 echo "   ✓ Config is valid"
