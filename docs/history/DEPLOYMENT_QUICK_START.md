@@ -23,7 +23,7 @@ Everything is prepared to put your live trading dashboard on the public website.
 
 3. **Set up SSL (Let's Encrypt):**
    ```bash
-   sudo certbot certonly --nginx -d market-bot.example.com
+   sudo certbot certonly --webroot -w /var/www/certbot -d market-bot.example.com
    ```
 
 4. **Done!** Test:

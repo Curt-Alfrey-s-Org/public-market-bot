@@ -47,7 +47,7 @@ If you discover a security vulnerability in market-pie5-bot, please report it re
 ### 1. Credential Protection
 
 **Token Encryption:**
-- OAuth tokens are encrypted using Fernet symmetric encryption (AES-128)
+- OAuth tokens are encrypted with AES-256-GCM. Older Fernet (AES-128-CBC) files still decrypt. AES-128 is not the cipher for new long-term secrets. RSA is not post-quantum.
 - HMAC-SHA256 integrity verification prevents tampering
 - Encryption keys stored separately from tokens
 - See [TOKEN_ENCRYPTION_GUIDE.md](TOKEN_ENCRYPTION_GUIDE.md) for setup

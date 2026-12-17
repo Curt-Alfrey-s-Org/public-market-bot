@@ -38,7 +38,7 @@ sudo systemctl enable nginx
 
 ### Step 5: Get SSL Certificate
 ```bash
-sudo certbot certonly --nginx -d market-bot.example.com
+sudo certbot certonly --webroot -w /var/www/certbot -d market-bot.example.com
 ```
 
 When prompted:

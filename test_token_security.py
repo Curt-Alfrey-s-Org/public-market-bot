@@ -131,6 +131,8 @@ class TestTokenEncryption(unittest.TestCase):
         self.assertTrue(saved_data['encrypted'])
         self.assertIn('hmac', saved_data)
         self.assertIn('data', saved_data)
+        self.assertEqual(saved_data.get('alg'), 'AES-256-GCM')
+        self.assertEqual(saved_data.get('v'), 2)
         
         # Verify the data is not plain text
         self.assertNotIn('access_token', str(saved_data['data']))
@@ -169,7 +171,83 @@ class TestTokenEncryption(unittest.TestCase):
         self.assertEqual(loaded_token['expires_at'], test_token['expires_at'])
         
         print("✓ Encrypted token loaded and decrypted successfully")
-    
+
+    @patch('schwab_auth.SCHWAB_PY_AVAILABLE', True)
+    @patch('schwab_auth.auth')
+    def test_legacy_fernet_token_still_loads(self, mock_auth):
+        """Existing Fernet token files (no alg) still decrypt."""
+        import hmac
+        import hashlib
+        from schwab_auth import SchwabAuthenticator
+
+        auth_obj = SchwabAuthenticator(
+            api_key="change-me",
+            app_secret="change-me",
+            callback_url="https://127.0.0.1:8182",
+            token_path=self.temp_token_path,
+            encrypt_token=True
+        )
+        token = {
+            "access_token": "legacy-access",
+            "refresh_token": "legacy-refresh",
+            "expires_at": 1
+        }
+        blob = Fernet(self.test_key).encrypt(json.dumps(token).encode()).decode()
+        digest = hmac.new(self.test_key, blob.encode(), hashlib.sha256).hexdigest()
+        with open(self.temp_token_path, 'w') as handle:
+            json.dump({"encrypted": True, "data": blob, "hmac": digest}, handle)
+
+        loaded = auth_obj._load_encrypted_token()
+        self.assertEqual(loaded["access_token"], "legacy-access")
+        print("✓ Legacy Fernet token file still loads")
+
+    @patch('schwab_auth.SCHWAB_PY_AVAILABLE', True)
+    @patch('schwab_auth.auth')
+    def test_changed_or_removed_alg_is_integrity_failure(self, mock_auth):
+        """alg is inside the HMAC. Changing or removing it fails before decrypt."""
+        from schwab_auth import SchwabAuthenticator
+
+        auth_obj = SchwabAuthenticator(
+            api_key="change-me",
+            app_secret="change-me",
+            callback_url="https://127.0.0.1:8182",
+            token_path=self.temp_token_path,
+            encrypt_token=True
+        )
+        auth_obj._save_encrypted_token({
+            "access_token": "change-me",
+            "refresh_token": "change-me",
+            "expires_at": 1
+        })
+        with open(self.temp_token_path, 'r') as handle:
+            saved = json.load(handle)
+
+        for mutated in (
+            {**saved, "alg": "Fernet"},
+            {k: v for k, v in saved.items() if k != "alg"},
+        ):
+            with open(self.temp_token_path, 'w') as handle:
+                json.dump(mutated, handle)
+            with self.assertRaises(ValueError) as ctx:
+                auth_obj._load_encrypted_token()
+            message = str(ctx.exception)
+            self.assertIn("Token integrity check failed", message)
+            self.assertNotIn("Token decryption failed", message)
+
+        # A bad ciphertext with a matching v2 MAC is a decrypt failure, not HMAC tampering.
+        blob = saved["data"]
+        saved["data"] = blob[:-1] + ("A" if blob[-1] != "A" else "B")
+        from schwab_auth import _token_hmac_v2
+        saved["hmac"] = _token_hmac_v2(self.test_key, saved["alg"], saved["data"])
+        with open(self.temp_token_path, 'w') as handle:
+            json.dump(saved, handle)
+        with self.assertRaises(ValueError) as ctx:
+            auth_obj._load_encrypted_token()
+        message = str(ctx.exception)
+        self.assertIn("Token decryption failed", message)
+        self.assertNotIn("Token integrity check failed", message)
+        print("✓ Changed or removed alg fails integrity before decrypt")
+
     @patch('schwab_auth.SCHWAB_PY_AVAILABLE', True)
     @patch('schwab_auth.auth')
     def test_token_hmac_verification(self, mock_auth):

@@ -167,7 +167,7 @@ try:
                 print()
                 print("Summary:")
                 print("  • Token encryption implementation is complete")
-                print("  • Tokens are encrypted with Fernet (AES-128)")
+                print("  • New tokens are encrypted with AES-256-GCM (legacy Fernet still loads)")
                 print("  • HMAC integrity checking is enabled")
                 print("  • Backward compatibility with plain tokens works")
                 print("  • Encryption can be disabled if needed")

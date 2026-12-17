@@ -36,9 +36,15 @@ upstream bot_api {
 server {
     listen 80;
     server_name market-bot.example.com;
-    
-    # Redirect HTTP to HTTPS
-    return 301 https://$server_name$request_uri;
+
+    # Certbot challenge. This location is served before the redirect.
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://$server_name$request_uri;
+    }
 }
 
 server {
@@ -49,10 +55,18 @@ server {
     ssl_certificate /etc/letsencrypt/live/market-bot.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/market-bot.example.com/privkey.pem;
     
-    # Modern SSL configuration
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_ciphers HIGH:!aNULL:!MD5;
-    ssl_prefer_server_ciphers on;
+    # NSA CSA PP-26-4956. This server is TLS 1.3 only. One ssl_protocols line.
+    # Groups is unset in this file. Do not pin secp384r1: that replaces
+    # OpenSSL 3.5 defaults, and OpenSSL 3.0 rejects both "?" and the name
+    # X25519MLKEM768, so nginx -t of this sample still passes on 3.0.
+    # The install step writes "Groups X25519MLKEM768" only when
+    # `openssl list -tls1_3 -tls-groups` shows that group. No classical
+    # group is added on that line. If the probe misses, the install exits
+    # and does not load this port 443 server.
+    # ssl_conf_command needs nginx 1.19.4+. RSA is not post-quantum.
+    ssl_protocols TLSv1.3;
+    ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;
+    # TLS_GROUPS_LINE
     
     # Security headers
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -114,21 +128,58 @@ server {
 }
 NGINX_EOF
 
+cat > /tmp/nginx-market-pie5-bot-http.conf << 'NGINX_EOF'
+# ACME bootstrap only. Install this file and pass nginx -t before
+# fullchain.pem exists. It serves /.well-known/acme-challenge/ and nothing
+# else. Do not proxy the dashboard or API on port 80. After the certificate
+# exists, install nginx-market-pie5-bot.conf, which serves the challenge and
+# redirects every other port 80 request to HTTPS.
+server {
+    listen 80;
+    server_name market-bot.example.com;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 404;
+    }
+}
+NGINX_EOF
+
 echo "✓ Config created at /tmp/nginx-market-pie5-bot.conf"
+echo "✓ HTTP-only config created at /tmp/nginx-market-pie5-bot-http.conf"
 echo ""
 echo "📋 Next steps:"
 echo ""
-echo "1. Copy config to webserver:"
-echo "   scp /tmp/nginx-market-pie5-bot.conf operator@$WEBSERVER_IP:/tmp/"
+echo "1. Copy configs to the webserver:"
+echo "   scp /tmp/nginx-market-pie5-bot-http.conf /tmp/nginx-market-pie5-bot.conf operator@$WEBSERVER_IP:/tmp/"
 echo ""
-echo "2. On webserver, install config:"
-echo "   sudo cp /tmp/nginx-market-pie5-bot.conf $NGINX_CONFIG"
-echo "   sudo ln -sf $NGINX_CONFIG $NGINX_ENABLED"
-echo "   sudo nginx -t"
+echo "2. On the webserver, serve the HTTP challenge only when fullchain.pem is absent."
+echo "   Do not reload the HTTP-only site when that certificate already exists."
+echo "   if [[ ! -f /etc/letsencrypt/live/market-bot.example.com/fullchain.pem ]]; then"
+echo "     sudo mkdir -p /var/www/certbot"
+echo "     if [[ ! -L /tmp/nginx-market-pie5-bot-http.conf && -f /tmp/nginx-market-pie5-bot-http.conf ]] && [[ \"\$(stat -c %u -- /tmp/nginx-market-pie5-bot-http.conf 2>/dev/null)\" == \"\$(id -u)\" ]]; then :; else echo 'refusing a temp path that is not a regular file owned by the sudo user'; exit 1; fi"
+echo "     sudo cp -- /tmp/nginx-market-pie5-bot-http.conf $NGINX_CONFIG"
+echo "     sudo ln -sf $NGINX_CONFIG $NGINX_ENABLED"
+echo "     sudo nginx -t && sudo systemctl reload nginx"
+echo "     sudo certbot certonly --webroot -w /var/www/certbot -d market-bot.example.com"
+echo "   fi"
+echo ""
+echo "3. Test the TLS file before it replaces the HTTP site. nginx -t uses nginx's libssl."
+echo "   if ! openssl list -tls1_3 -tls-groups 2>/dev/null | grep -q X25519MLKEM768; then echo 'OpenSSL 3.5 or newer is required for the hybrid key exchange (X25519MLKEM768). The port 443 server was not installed.'; exit 1; fi"
+echo "   tls=\$(mktemp); testconf=\$(mktemp)"
+echo "   if [[ ! -f \"\$tls\" || -L \"\$tls\" || ! -f \"\$testconf\" || -L \"\$testconf\" ]]; then echo 'refusing a temp path that is not a regular file'; exit 1; fi"
+echo "   if [[ ! -L /tmp/nginx-market-pie5-bot.conf && -f /tmp/nginx-market-pie5-bot.conf ]] && [[ \"\$(stat -c %u -- /tmp/nginx-market-pie5-bot.conf 2>/dev/null)\" == \"\$(id -u)\" ]]; then :; else echo 'refusing a temp path that is not a regular file owned by the sudo user'; exit 1; fi"
+echo "   sed 's|^[[:space:]]*# TLS_GROUPS_LINE\$|    ssl_conf_command Groups X25519MLKEM768;|' /tmp/nginx-market-pie5-bot.conf > \"\$tls\""
+echo "   printf '%s\n' 'worker_processes 1;' 'error_log /var/log/nginx/market-tls-candidate.err;' 'pid /run/nginx-market-tls-candidate.pid;' 'events { worker_connections 64; }' 'http {' \"  include \$tls;\" '}' > \"\$testconf\""
+echo "   if [[ -L \"\$tls\" || ! -f \"\$tls\" || -L \"\$testconf\" || ! -f \"\$testconf\" ]]; then echo 'refusing a temp path that is not a regular file'; exit 1; fi"
+echo "   if ! sudo nginx -t -c \"\$testconf\"; then echo 'nginx -t failed. The installed site was left in place. The port 443 server was not installed.'; exit 1; fi"
+echo "   prev=\$(mktemp); had_prev=0; if [[ -e $NGINX_CONFIG && ! -L $NGINX_CONFIG ]]; then sudo cp -- $NGINX_CONFIG \"\$prev\"; had_prev=1; fi"
+echo "   sudo cp -- \"\$tls\" $NGINX_CONFIG"
+echo "   if ! sudo nginx -t; then if [[ \"\$had_prev\" -eq 1 && -s \"\$prev\" && ! -L \"\$prev\" ]]; then sudo cp -- \"\$prev\" $NGINX_CONFIG; echo 'nginx -t failed. The previous site file was restored.'; elif [[ ! -f /etc/letsencrypt/live/market-bot.example.com/fullchain.pem ]]; then if [[ ! -L /tmp/nginx-market-pie5-bot-http.conf && -f /tmp/nginx-market-pie5-bot-http.conf ]] && [[ \"\$(stat -c %u -- /tmp/nginx-market-pie5-bot-http.conf 2>/dev/null)\" == \"\$(id -u)\" ]]; then :; else echo 'refusing a temp path that is not a regular file owned by the sudo user'; exit 1; fi; sudo cp -- /tmp/nginx-market-pie5-bot-http.conf $NGINX_CONFIG; echo 'nginx -t failed. No previous site existed and the certificate is absent, so the HTTP bootstrap was installed.'; else echo 'nginx -t failed. The HTTP bootstrap was not installed over an existing site.'; fi; exit 1; fi"
 echo "   sudo systemctl reload nginx"
-echo ""
-echo "3. Set up SSL (on webserver):"
-echo "   sudo certbot certonly --nginx -d market-bot.example.com"
 echo ""
 echo "4. Test:"
 echo "   curl -I https://market-bot.example.com/"

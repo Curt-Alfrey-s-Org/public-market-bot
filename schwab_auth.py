@@ -219,6 +219,34 @@ def _get_hmac_key():
     """
     return _get_token_encryption_key()
 
+
+_TOKEN_ALG_AES = "AES-256-GCM"
+_TOKEN_ENVELOPE_V2 = 2
+
+
+def _token_hmac_legacy(hmac_key: bytes, encrypted_str: str) -> str:
+    """HMAC over ciphertext only. Fernet files written before envelope v2."""
+    return hmac.new(
+        hmac_key, encrypted_str.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+
+def _token_hmac_v2(hmac_key: bytes, alg: str, encrypted_str: str) -> str:
+    """HMAC over the envelope that selects the cipher, not ciphertext alone.
+
+    The length prefix keeps alg and data from sliding into each other.
+    """
+    alg_b = alg.encode("utf-8")
+    message = (
+        b"v2\n"
+        + str(len(alg_b)).encode("ascii")
+        + b"\n"
+        + alg_b
+        + b"\n"
+        + encrypted_str.encode("utf-8")
+    )
+    return hmac.new(hmac_key, message, hashlib.sha256).hexdigest()
+
 def _mask_sensitive_value(value: str, show_chars: int = 4) -> str:
     """
     Mask a sensitive value for logging, showing only a few characters.
@@ -238,49 +266,38 @@ def _mask_sensitive_value(value: str, show_chars: int = 4) -> str:
 
 def _encrypt_sensitive_value(value):
     """
-    Encrypt a sensitive configuration value with HMAC integrity protection.
-    
-    Creates an encrypted value in the format: enc:hmac_digest:encrypted_data
-    where hmac_digest is HMAC-SHA256 of the encrypted data.
-    
+    Encrypt a sensitive configuration value with AES-256-GCM.
+
+    New values use enc2: (AES-256-GCM). The GCM tag is the integrity check.
+    Fernet (AES-128-CBC) remains decrypt-only for values already stored as enc:.
+
     Args:
         value: The plaintext value to encrypt
-        
+
     Returns:
-        Encrypted value with HMAC, or None if encryption not available
+        Encrypted value, or None if encryption is not available
     """
     if not FERNET_AVAILABLE:
         logger.warning("Fernet encryption not available, cannot encrypt value")
         return None
-        
+
     if value is None or value == "":
         return ""
-    
+
     if not isinstance(value, str):
         value = str(value)
-    
+
     try:
         key = _get_encryption_key()
         if key is None:
             logger.warning("No encryption key available, cannot encrypt value")
             return None
-        
-        fernet = Fernet(key)
-        
-        # Encrypt the value
-        encrypted_bytes = fernet.encrypt(value.encode("utf-8"))
-        encrypted_token = encrypted_bytes.decode("utf-8")
-        
-        # Generate HMAC for integrity checking
-        hmac_digest = hmac.new(
-            key,
-            encrypted_token.encode('utf-8'),
-            hashlib.sha256
-        ).hexdigest()
-        
-        # Return in format: enc:hmac:data
-        return f"enc:{hmac_digest}:{encrypted_token}"
-        
+
+        # AES-256-GCM. The tag is the integrity check. Fernet (AES-128-CBC)
+        # is decrypt-only for values already stored as enc:.
+        from aes_secret import encrypt_aes256_gcm
+        return encrypt_aes256_gcm(value, key)
+
     except Exception as e:
         logger.error(f"Failed to encrypt value: {e}")
         return None
@@ -289,12 +306,14 @@ def _decrypt_sensitive_value(value):
     """
     Decrypt a sensitive configuration value that was encrypted.
     
-    Supports two formats:
-    1. Legacy format: 'enc:encrypted_data' (Fernet only)
-    2. HMAC format: 'enc:hmac_digest:encrypted_data' (Fernet + HMAC-SHA256)
-    
-    If the value starts with 'enc:', it will be decrypted and validated.
-    Otherwise, it will be returned as-is.
+    Supports three formats:
+    1. Current format: 'enc2:...' (AES-256-GCM)
+    2. Legacy format: 'enc:encrypted_data' (Fernet only)
+    3. HMAC format: 'enc:hmac_digest:encrypted_data' (Fernet + HMAC-SHA256)
+
+    A bad prefix, bad base64, or a short blob is a decrypt failure.
+    A failed GCM tag or a failed HMAC is an integrity failure.
+    Those two cases are not logged with the same message.
     
     Args:
         value: The value to decrypt (if encrypted)
@@ -313,8 +332,9 @@ def _decrypt_sensitive_value(value):
     if not isinstance(value, str):
         value = str(value)
     
-    # Check if value is encrypted (starts with 'enc:')
-    if value.startswith("enc:"):
+    # enc2: is AES-256-GCM. enc: is legacy Fernet (optional HMAC-SHA256).
+    # Check enc2 before enc: because enc2: also starts with enc:.
+    if value.startswith("enc2:") or value.startswith("enc:"):
         try:
             key = _get_encryption_key()
             if key is None:
@@ -323,49 +343,28 @@ def _decrypt_sensitive_value(value):
                     "Set MP5_ENCRYPTION_KEY or create .env.key file."
                 )
                 return ""
-            
-            fernet = Fernet(key)
-            
-            # Parse the encrypted value format
-            parts = value[4:].split(':', 1)  # Remove 'enc:' prefix and split
-            
-            if len(parts) == 2:
-                # New format with HMAC: enc:hmac_digest:encrypted_data
-                expected_hmac = parts[0]
-                encrypted_token = parts[1]
-                
-                # Verify HMAC integrity before decryption
-                computed_hmac = hmac.new(
-                    key,
-                    encrypted_token.encode('utf-8'),
-                    hashlib.sha256
-                ).hexdigest()
-                
-                if not hmac.compare_digest(expected_hmac, computed_hmac):
+
+            from aes_secret import SecretDecryptError, decrypt_stored_secret
+            try:
+                return decrypt_stored_secret(value, key)
+            except SecretDecryptError as exc:
+                if exc.reason == "integrity":
                     logger.warning(
-                        "Decryption failed: HMAC integrity check failed. "
+                        "Decryption failed: integrity check failed. "
                         "Data may have been tampered with or corrupted."
                     )
-                    return ""
-                
-                # HMAC verified, proceed with decryption
-                decrypted_bytes = fernet.decrypt(encrypted_token.encode("utf-8"))
-                return decrypted_bytes.decode("utf-8")
-            else:
-                # Legacy format without HMAC: enc:encrypted_data
-                # Still decrypt but log a warning about missing HMAC
-                encrypted_token = parts[0]
-                logger.debug(
-                    "Decrypting legacy format without HMAC. "
-                    "Consider re-encrypting with HMAC for enhanced security."
-                )
-                decrypted_bytes = fernet.decrypt(encrypted_token.encode("utf-8"))
-                return decrypted_bytes.decode("utf-8")
-                
-        except Exception as e:
-            # Log decryption failure at WARNING level (not just debug)
+                else:
+                    logger.warning(
+                        "Failed to decrypt environment variable. "
+                        "Invalid credentials will not be accepted."
+                    )
+                return ""
+
+        except Exception:
+            # Log decryption failure at WARNING level (not just debug).
+            # Do not include ciphertext in the message.
             logger.warning(
-                f"Failed to decrypt environment variable: {e}. "
+                "Failed to decrypt environment variable. "
                 "Invalid credentials will not be accepted."
             )
             return ""
@@ -506,23 +505,17 @@ class SchwabAuthenticator:
                 json.dump(token_data, f, indent=2)
             return
         
-        # Encrypt token data
-        fernet = Fernet(encryption_key)
+        # Envelope v2 binds alg into the HMAC. Legacy Fernet files have no alg
+        # and no v; their HMAC is still over data only and they still load.
+        from aes_secret import encrypt_aes256_gcm
         token_json = json.dumps(token_data)
-        encrypted_data = fernet.encrypt(token_json.encode('utf-8'))
-        encrypted_str = encrypted_data.decode('utf-8')
-        
-        # Compute HMAC on encrypted data for integrity verification
-        # This allows verification before decryption attempt
-        hmac_hash = hmac.new(
-            hmac_key,
-            encrypted_str.encode('utf-8'),
-            hashlib.sha256
-        ).hexdigest()
-        
-        # Save encrypted token with HMAC
+        encrypted_str = encrypt_aes256_gcm(token_json, encryption_key)[len("enc2:"):]
+        hmac_hash = _token_hmac_v2(hmac_key, _TOKEN_ALG_AES, encrypted_str)
+
         encrypted_wrapper = {
             'encrypted': True,
+            'v': _TOKEN_ENVELOPE_V2,
+            'alg': _TOKEN_ALG_AES,
             'data': encrypted_str,
             'hmac': hmac_hash
         }
@@ -532,6 +525,31 @@ class SchwabAuthenticator:
         
         logger.debug(f"Saved encrypted token with HMAC to {self.token_path}")
     
+    def _reject_token_hmac(self) -> None:
+        """Integrity failure. Call this before any decrypt attempt."""
+        logger.error("Token HMAC verification failed - possible tampering detected")
+        error_msg = """Token integrity check failed - HMAC mismatch.
+
+This means:
+  1. The token file may have been tampered with or corrupted
+  2. The encryption key is different from when the token was created
+  3. The token file format is incompatible with current version
+
+Recovery Options:
+
+Option 1: Delete the token and re-authenticate (RECOMMENDED)
+  - rm {}
+  - Restart the bot to create a fresh token with current encryption key
+
+Option 2: Verify encryption key matches
+  - Ensure SCHWAB_TOKEN_ENCRYPTION_KEY or MP5_ENCRYPTION_KEY is correct
+  - The key must be EXACTLY the same as when token was created
+
+Option 3: Use simulation mode (no Schwab API)
+  - Set SCHWAB_API_ENABLED=off in .env
+  - Set SCHWAB_SANDBOX_MODE=false in .env""".format(self.token_path)
+        raise ValueError(error_msg)
+
     def _load_encrypted_token(self) -> Optional[dict]:
         """
         Load token data with optional decryption and HMAC integrity verification.
@@ -595,51 +613,43 @@ Solutions:
 Note: If this is a new environment, copy the encryption key from where the token was created.""".format(self.token_path, self.token_path)
             raise ValueError(error_msg)
         
-        encrypted_str = data['data']
+        encrypted_str = data.get('data')
         stored_hmac = data.get('hmac', '')
-        
-        # Verify HMAC integrity BEFORE attempting decryption
-        # This provides early detection of tampering
-        computed_hmac = hmac.new(
-            hmac_key,
-            encrypted_str.encode('utf-8'),
-            hashlib.sha256
-        ).hexdigest()
-        
+        if not isinstance(encrypted_str, str) or not isinstance(stored_hmac, str):
+            self._reject_token_hmac()
+
+        # v2 (and any file that names alg) MACs the selector plus the blob.
+        # A changed or removed alg fails compare_digest before decrypt.
+        # Files with neither v nor alg are the old Fernet envelope: HMAC is
+        # over data only, then Fernet decrypt.
+        if data.get('v') == _TOKEN_ENVELOPE_V2 or 'alg' in data:
+            alg_raw = data.get('alg')
+            alg_for_mac = '' if alg_raw is None else str(alg_raw)
+            computed_hmac = _token_hmac_v2(hmac_key, alg_for_mac, encrypted_str)
+            legacy_fernet = False
+        else:
+            alg_for_mac = None
+            computed_hmac = _token_hmac_legacy(hmac_key, encrypted_str)
+            legacy_fernet = True
+
         if not hmac.compare_digest(computed_hmac, stored_hmac):
-            logger.error("Token HMAC verification failed - possible tampering detected")
-            error_msg = """Token integrity check failed - HMAC mismatch.
+            self._reject_token_hmac()
 
-This means:
-  1. The token file may have been tampered with or corrupted
-  2. The encryption key is different from when the token was created
-  3. The token file format is incompatible with current version
-
-Recovery Options:
-
-Option 1: Delete the token and re-authenticate (RECOMMENDED)
-  - rm {}
-  - Restart the bot to create a fresh token with current encryption key
-
-Option 2: Verify encryption key matches
-  - Ensure SCHWAB_TOKEN_ENCRYPTION_KEY or MP5_ENCRYPTION_KEY is correct
-  - The key must be EXACTLY the same as when token was created
-
-Option 3: Use simulation mode (no Schwab API)
-  - Set SCHWAB_API_ENABLED=off in .env
-  - Set SCHWAB_SANDBOX_MODE=false in .env""".format(self.token_path)
-            raise ValueError(error_msg)
-        
-        # HMAC verified, now decrypt the token
-        fernet = Fernet(encryption_key)
-        encrypted_data = encrypted_str.encode('utf-8')
-        
+        # HMAC verified, now decrypt with the cipher the MAC bound.
         try:
-            decrypted_bytes = fernet.decrypt(encrypted_data)
-            token_json = decrypted_bytes.decode('utf-8')
+            if legacy_fernet:
+                fernet = Fernet(encryption_key)
+                token_json = fernet.decrypt(encrypted_str.encode('utf-8')).decode('utf-8')
+            elif alg_for_mac == _TOKEN_ALG_AES:
+                from aes_secret import decrypt_aes256_gcm
+                token_json = decrypt_aes256_gcm(
+                    "enc2:" + encrypted_str, encryption_key
+                )
+            else:
+                raise ValueError("unsupported token alg")
             token_data = json.loads(token_json)
-        except Exception as e:
-            logger.error(f"Failed to decrypt token: {e}")
+        except Exception:
+            logger.error("Failed to decrypt token")
             error_msg = """Token decryption failed: {}
 
 Common causes:
@@ -666,7 +676,7 @@ Option 3: Restore correct encryption key
 
 Option 4: Use simulation mode (no Schwab API)
   - Set SCHWAB_API_ENABLED=off in .env
-  - Set SCHWAB_SANDBOX_MODE=false in .env""".format(str(e), self.token_path, self.token_path)
+  - Set SCHWAB_SANDBOX_MODE=false in .env""".format("decrypt", self.token_path, self.token_path)
             raise ValueError(error_msg)
         
         logger.debug(f"Loaded and verified encrypted token from {self.token_path}")
